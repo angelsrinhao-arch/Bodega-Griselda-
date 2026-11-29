@@ -1160,6 +1160,46 @@
                     </div>
                 </div>
                 <button type="button" onclick="saveStoreConfig()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm py-2.5 rounded-xl cursor-pointer">Guardar Configuración</button>
+                <div class="pt-3 border-t border-slate-200 space-y-2.5 text-xs">
+                    <div class="flex items-center justify-between gap-2">
+                        <div>
+                            <span class="font-extrabold text-emerald-700 uppercase text-[10px] flex items-center gap-1.5">
+                                <i class="fa-solid fa-cloud-arrow-up"></i> Sincronización en la Nube (Firebase)
+                            </span>
+                            <p class="text-[11px] text-slate-500">Sincroniza inventario, ventas y fiados entre varios teléfonos en tiempo real.</p>
+                        </div>
+                        <span id="cloud-sync-status" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 shrink-0">
+                            Nube: Desactivada
+                        </span>
+                    </div>
+
+                    <label class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer">
+                        <span class="font-bold text-slate-800">Activar sincronización en tiempo real</span>
+                        <input id="cloud-sync-enabled" type="checkbox" class="w-4 h-4 accent-emerald-600 rounded">
+                    </label>
+
+                    <div>
+                        <label for="cloud-store-id" class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">ID de Bodega / Espacio compartido</label>
+                        <input id="cloud-store-id" type="text" placeholder="bodega-griselda" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono-ticket font-bold text-slate-900 focus:outline-none">
+                    </div>
+
+                    <div>
+                        <label for="cloud-firebase-config" class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Configuración Firebase (JSON con databaseURL)</label>
+                        <textarea id="cloud-firebase-config" rows="4" placeholder='{"apiKey":"...","authDomain":"...","databaseURL":"https://TU-PROYECTO-default-rtdb.firebaseio.com","projectId":"...","appId":"..."}' class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono-ticket text-[11px] text-slate-900 focus:outline-none"></textarea>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-1.5 pt-0.5">
+                        <button type="button" onclick="saveCloudConfigFromUI()" class="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] py-2 px-2 rounded-xl cursor-pointer">
+                            Conectar
+                        </button>
+                        <button type="button" onclick="pushAppDataToCloud(true)" class="bg-slate-800 hover:bg-slate-700 text-white font-extrabold text-[11px] py-2 px-2 rounded-xl cursor-pointer">
+                            Subir Ahora
+                        </button>
+                        <button type="button" onclick="pullAppDataFromCloud(true)" class="bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-extrabold text-[11px] py-2 px-2 rounded-xl cursor-pointer">
+                            Descargar
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -2194,6 +2234,285 @@
                     r.onerror = () => reject(r.error);
                 });
             } catch (e) {}
+            if (typeof pushAppDataToCloud === 'function') {
+                pushAppDataToCloud(false);
+            }
+        }
+
+        /* ==================== SINCRONIZACIÓN EN LA NUBE (FIREBASE RTDB) ==================== */
+        const CLOUD_CONFIG_STORAGE_KEY = 'pos_cloud_firebase_config_v1';
+        const DEVICE_ID_STORAGE_KEY = 'pos_device_id_v1';
+
+        const firebaseCloudState = {
+            app: null,
+            db: null,
+            sdk: null,
+            unsubscribe: null,
+            isApplyingRemote: false,
+            pushTimer: null,
+            deviceId: (() => {
+                try {
+                    let id = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+                    if (!id) {
+                        id = 'dev_' + Math.random().toString(36).slice(2, 10);
+                        localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+                    }
+                    return id;
+                } catch (e) {
+                    return 'dev_' + Date.now();
+                }
+            })()
+        };
+
+        function getCloudConfig() {
+            const fallback = {
+                enabled: false,
+                storeId: 'bodega-griselda',
+                firebaseConfig: null
+            };
+            try {
+                const raw = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
+                if (!raw) return fallback;
+                const parsed = JSON.parse(raw);
+                return {
+                    enabled: Boolean(parsed.enabled),
+                    storeId: (parsed.storeId || 'bodega-griselda').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'bodega-griselda',
+                    firebaseConfig: parsed.firebaseConfig && typeof parsed.firebaseConfig === 'object' ? parsed.firebaseConfig : null
+                };
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function setCloudStatusBadge(text, tone = 'neutral') {
+            const badge = document.getElementById('cloud-sync-status');
+            if (!badge) return;
+            const styles = {
+                neutral: 'bg-slate-200 text-slate-700',
+                ok: 'bg-emerald-100 text-emerald-800',
+                sync: 'bg-amber-100 text-amber-800',
+                err: 'bg-rose-100 text-rose-800'
+            };
+            badge.className = `px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${styles[tone] || styles.neutral}`;
+            badge.textContent = text;
+        }
+
+        function populateCloudConfigUI() {
+            const cfg = getCloudConfig();
+            const enabledEl = document.getElementById('cloud-sync-enabled');
+            const storeEl = document.getElementById('cloud-store-id');
+            const jsonEl = document.getElementById('cloud-firebase-config');
+            if (enabledEl) enabledEl.checked = cfg.enabled;
+            if (storeEl) storeEl.value = cfg.storeId;
+            if (jsonEl) jsonEl.value = cfg.firebaseConfig ? JSON.stringify(cfg.firebaseConfig, null, 2) : '';
+        }
+
+        async function ensureFirebaseSdk() {
+            if (firebaseCloudState.sdk) return firebaseCloudState.sdk;
+            const [appMod, dbMod] = await Promise.all([
+                import('https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js'),
+                import('https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js')
+            ]);
+            firebaseCloudState.sdk = { ...appMod, ...dbMod };
+            return firebaseCloudState.sdk;
+        }
+
+        function stopCloudListener() {
+            if (typeof firebaseCloudState.unsubscribe === 'function') {
+                try { firebaseCloudState.unsubscribe(); } catch (e) {}
+                firebaseCloudState.unsubscribe = null;
+            }
+        }
+
+        function refreshAllViewsAfterCloudSync() {
+            if (typeof updateHeaderDisplay === 'function') updateHeaderDisplay();
+            if (typeof renderPosCatalog === 'function') renderPosCatalog();
+            if (typeof renderPosRecentSales === 'function') renderPosRecentSales();
+            if (typeof renderInventory === 'function') renderInventory();
+            if (typeof renderFiados === 'function') renderFiados();
+            if (typeof updateCartUI === 'function') updateCartUI();
+            if (typeof updateDashboardKPIs === 'function') updateDashboardKPIs();
+            if (typeof updateTopbarShiftSummary === 'function') updateTopbarShiftSummary();
+        }
+
+        async function initCloudSync() {
+            stopCloudListener();
+            const cfg = getCloudConfig();
+            populateCloudConfigUI();
+
+            if (!cfg.enabled || !cfg.firebaseConfig || !cfg.firebaseConfig.databaseURL) {
+                setCloudStatusBadge('Nube: Desactivada', 'neutral');
+                return;
+            }
+
+            try {
+                setCloudStatusBadge('Nube: Conectando...', 'sync');
+                const sdk = await ensureFirebaseSdk();
+                const appName = 'pos_cloud_' + cfg.storeId;
+                const existingApps = sdk.getApps ? sdk.getApps() : [];
+                const app = existingApps.find(a => a.name === appName) || sdk.initializeApp(cfg.firebaseConfig, appName);
+                const db = sdk.getDatabase(app);
+                firebaseCloudState.app = app;
+                firebaseCloudState.db = db;
+
+                const stateRef = sdk.ref(db, `stores/${cfg.storeId}/state`);
+
+                firebaseCloudState.unsubscribe = sdk.onValue(stateRef, async (snapshot) => {
+                    if (!snapshot.exists()) {
+                        setCloudStatusBadge('Nube: Conectada', 'ok');
+                        return;
+                    }
+                    const payload = snapshot.val();
+                    if (!payload || !payload.data) return;
+                    if (payload.updatedBy === firebaseCloudState.deviceId) {
+                        setCloudStatusBadge('Nube: Sincronizada', 'ok');
+                        return;
+                    }
+
+                    const localStamp = Number(appData._cloudUpdatedAt || 0);
+                    const remoteStamp = Number(payload.updatedAt || 0);
+                    if (remoteStamp <= localStamp) return;
+
+                    firebaseCloudState.isApplyingRemote = true;
+                    try {
+                        appData = mergeLoadedAppData({
+                            ...payload.data,
+                            _cloudUpdatedAt: remoteStamp
+                        });
+                        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
+                        try {
+                            const idb = await openIndexedDB();
+                            await new Promise((resolve, reject) => {
+                                const tx = idb.transaction(DB_STORE, 'readwrite');
+                                const r = tx.objectStore(DB_STORE).put(appData, 'currentData');
+                                r.onsuccess = () => resolve();
+                                r.onerror = () => reject(r.error);
+                            });
+                        } catch (e) {}
+                        refreshAllViewsAfterCloudSync();
+                        setCloudStatusBadge('Nube: Actualizada', 'ok');
+                    } finally {
+                        firebaseCloudState.isApplyingRemote = false;
+                    }
+                }, (err) => {
+                    console.error('Error listener Firebase:', err);
+                    setCloudStatusBadge('Nube: Error conexión', 'err');
+                });
+
+                setCloudStatusBadge('Nube: Conectada', 'ok');
+            } catch (err) {
+                console.error('Error iniciando Firebase:', err);
+                setCloudStatusBadge('Nube: Config inválida', 'err');
+            }
+        }
+
+        async function pushAppDataToCloud(immediate = false) {
+            if (firebaseCloudState.isApplyingRemote) return;
+            const cfg = getCloudConfig();
+            if (!cfg.enabled || !cfg.firebaseConfig || !cfg.firebaseConfig.databaseURL) return;
+
+            const runPush = async () => {
+                try {
+                    setCloudStatusBadge('Nube: Subiendo...', 'sync');
+                    const sdk = await ensureFirebaseSdk();
+                    if (!firebaseCloudState.db) await initCloudSync();
+                    if (!firebaseCloudState.db) return;
+
+                    const now = Date.now();
+                    appData._cloudUpdatedAt = now;
+                    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
+
+                    const stateRef = sdk.ref(firebaseCloudState.db, `stores/${cfg.storeId}/state`);
+                    await sdk.set(stateRef, {
+                        updatedAt: now,
+                        updatedBy: firebaseCloudState.deviceId,
+                        storeName: appData.storeConfig?.name || 'Bodega Griselda',
+                        data: appData
+                    });
+                    setCloudStatusBadge('Nube: Sincronizada', 'ok');
+                } catch (err) {
+                    console.error('Error subiendo a Firebase:', err);
+                    setCloudStatusBadge('Nube: Sin conexión', 'err');
+                }
+            };
+
+            clearTimeout(firebaseCloudState.pushTimer);
+            if (immediate) {
+                await runPush();
+            } else {
+                firebaseCloudState.pushTimer = setTimeout(runPush, 600);
+            }
+        }
+
+        async function pullAppDataFromCloud(showAlert = false) {
+            const cfg = getCloudConfig();
+            if (!cfg.enabled || !cfg.firebaseConfig || !cfg.firebaseConfig.databaseURL) {
+                if (showAlert) alert('Primero activa la sincronización y guarda tu configuración de Firebase.');
+                return;
+            }
+            try {
+                setCloudStatusBadge('Nube: Descargando...', 'sync');
+                const sdk = await ensureFirebaseSdk();
+                if (!firebaseCloudState.db) await initCloudSync();
+                const stateRef = sdk.ref(firebaseCloudState.db, `stores/${cfg.storeId}/state`);
+                const snap = await sdk.get(stateRef);
+                if (!snap.exists() || !snap.val()?.data) {
+                    setCloudStatusBadge('Nube: Vacía', 'neutral');
+                    if (showAlert) alert('No hay datos guardados aún en este ID de bodega.');
+                    return;
+                }
+                const payload = snap.val();
+                firebaseCloudState.isApplyingRemote = true;
+                try {
+                    appData = mergeLoadedAppData({
+                        ...payload.data,
+                        _cloudUpdatedAt: Number(payload.updatedAt || Date.now())
+                    });
+                    await saveAppData();
+                    refreshAllViewsAfterCloudSync();
+                    setCloudStatusBadge('Nube: Sincronizada', 'ok');
+                    if (showAlert) alert('Datos descargados desde Firebase correctamente.');
+                } finally {
+                    firebaseCloudState.isApplyingRemote = false;
+                }
+            } catch (err) {
+                console.error('Error descargando desde Firebase:', err);
+                setCloudStatusBadge('Nube: Error', 'err');
+                if (showAlert) alert('No se pudieron descargar los datos desde Firebase.');
+            }
+        }
+
+        async function saveCloudConfigFromUI() {
+            const enabled = Boolean(document.getElementById('cloud-sync-enabled')?.checked);
+            const rawStoreId = (document.getElementById('cloud-store-id')?.value || 'bodega-griselda').trim();
+            const cleanStoreId = rawStoreId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'bodega-griselda';
+            const rawJson = (document.getElementById('cloud-firebase-config')?.value || '').trim();
+
+            let parsedConfig = null;
+            if (rawJson) {
+                try {
+                    parsedConfig = JSON.parse(rawJson);
+                } catch (e) {
+                    alert('El JSON de Firebase no es válido. Revísalo e inténtalo de nuevo.');
+                    return;
+                }
+            }
+
+            if (enabled && (!parsedConfig || !parsedConfig.databaseURL)) {
+                alert('Para activar la nube necesitas pegar tu firebaseConfig incluyendo "databaseURL".');
+                return;
+            }
+
+            localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify({
+                enabled,
+                storeId: cleanStoreId,
+                firebaseConfig: parsedConfig
+            }));
+
+            await initCloudSync();
+            if (enabled) {
+                await pushAppDataToCloud(true);
+            }
         }
 
         function mergeLoadedAppData(incoming) {
@@ -4747,6 +5066,7 @@
         window.addEventListener('DOMContentLoaded', async () => {
             registerOfflineServiceWorker();
             await loadAppDataFromStorage();
+            await initCloudSync();
             initDynamicPWAManifest();
             const rateInput = document.getElementById('exchange-rate-input');
             if (rateInput) rateInput.value = (appData.exchangeRate || 918.77).toFixed(2);
