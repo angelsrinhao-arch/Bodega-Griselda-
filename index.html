@@ -2335,6 +2335,24 @@
             if (typeof updateTopbarShiftSummary === 'function') updateTopbarShiftSummary();
         }
 
+        function preserveLocalSessionAndMerge(remoteData, remoteStamp) {
+            const localSession = {
+                activeCashier: appData.activeCashier,
+                activeRole: appData.activeRole,
+                initialCashUsd: appData.initialCashUsd
+            };
+            const merged = mergeLoadedAppData({
+                ...(remoteData || {}),
+                _cloudUpdatedAt: Number(remoteStamp || Date.now())
+            });
+            if (localSession.activeCashier) merged.activeCashier = localSession.activeCashier;
+            if (localSession.activeRole) merged.activeRole = localSession.activeRole;
+            if (typeof localSession.initialCashUsd === 'number' && !Number.isNaN(localSession.initialCashUsd)) {
+                merged.initialCashUsd = localSession.initialCashUsd;
+            }
+            return merged;
+        }
+
         async function initCloudSync() {
             stopCloudListener();
             const cfg = getCloudConfig();
@@ -2375,10 +2393,7 @@
 
                     firebaseCloudState.isApplyingRemote = true;
                     try {
-                        appData = mergeLoadedAppData({
-                            ...payload.data,
-                            _cloudUpdatedAt: remoteStamp
-                        });
+                        appData = preserveLocalSessionAndMerge(payload.data, remoteStamp);
                         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
                         try {
                             const idb = await openIndexedDB();
@@ -2440,7 +2455,7 @@
             if (immediate) {
                 await runPush();
             } else {
-                firebaseCloudState.pushTimer = setTimeout(runPush, 600);
+                firebaseCloudState.pushTimer = setTimeout(runPush, 350);
             }
         }
 
@@ -2464,14 +2479,11 @@
                 const payload = snap.val();
                 firebaseCloudState.isApplyingRemote = true;
                 try {
-                    appData = mergeLoadedAppData({
-                        ...payload.data,
-                        _cloudUpdatedAt: Number(payload.updatedAt || Date.now())
-                    });
+                    appData = preserveLocalSessionAndMerge(payload.data, payload.updatedAt);
                     await saveAppData();
                     refreshAllViewsAfterCloudSync();
                     setCloudStatusBadge('Nube: Sincronizada', 'ok');
-                    if (showAlert) alert('Datos descargados desde Firebase correctamente.');
+                    if (showAlert) alert('Datos sincronizados desde Firebase conservando tu sesión actual.');
                 } finally {
                     firebaseCloudState.isApplyingRemote = false;
                 }
@@ -4778,7 +4790,11 @@
         function closeDeleteDebtorModal() { document.getElementById('delete-debtor-modal').classList.add('hidden'); }
         function confirmDeleteDebtor() {
             const id = Number(document.getElementById('delete-debtor-id').value);
-            appData.debtors = appData.debtors.filter(d => d.id !== id);
+            const target = (appData.debtors || []).find(d => d.id === id);
+            appData.debtors = (appData.debtors || []).filter(d => d.id !== id);
+            if (target) {
+                logAuditEvent('Cliente Fiado Eliminado', `Se eliminó a ${target.name} (Saldo: ${formatUsd(target.debtUsd || 0)})`, 'warning');
+            }
             saveAppData();
             closeDeleteDebtorModal();
             renderFiados();
